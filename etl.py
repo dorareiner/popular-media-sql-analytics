@@ -7,18 +7,29 @@ from dotenv import load_dotenv
 load_dotenv()
 
 
+def parse_bool(val):
+    if val is None:
+        return None
+    if isinstance(val, bool):
+        return val
+    val_str = str(val).strip().lower()
+    if val_str in ('true', '1', 't', 'yes'):
+        return True
+    if val_str in ('false', '0', 'f', 'no'):
+        return False
+    return None
+
+
 def run_etl(csv_path):
-    # 1. Extract: Read CSV file safely using Python's built-in csv module
+    # 1. Extract
     with open(csv_path, mode='r', encoding='utf-8', errors='replace') as f:
         reader = csv.DictReader(f)
-        cleaned_rows = []
-        for row in reader:
-            cleaned_rows.append({k.strip(): v for k, v in row.items() if k is not None})
-        df = pd.DataFrame(cleaned_rows)
+        cleaned_rows = [{k.strip(): v for k, v in row.items() if k is not None} for row in reader]
 
+    df = pd.DataFrame(cleaned_rows)
     print("Loaded columns:", list(df.columns))
 
-    # 2. Transform: Replace empty strings with None (SQL NULL)
+    # 2. Transform
     df = df.replace(r'^\s*$', None, regex=True)
     df = df.where(pd.notnull(df), None)
 
@@ -28,25 +39,29 @@ def run_etl(csv_path):
         f"port={os.getenv('DB_PORT', 5432)}"
     )
 
-    # 3. Load: Insert normalized data into PostgreSQL
+    # 3. Load
     inserted_count = 0
+    type_cache = {}
+
     with psycopg.connect(conn_info) as conn:
         with conn.cursor() as cur:
             for _, row in df.iterrows():
                 if not row.get('id') or not row.get('title'):
                     continue
 
-                # Insert or retrieve media type ID
+                # Media type ID lekérése cache-ből vagy adatbázisból
                 m_type = row.get('media_type') or 'unknown'
-                cur.execute(
-                    """INSERT INTO media_types (type_name) VALUES (%s)
-                       ON CONFLICT (type_name) DO UPDATE SET type_name = EXCLUDED.type_name
-                       RETURNING type_id;""",
-                    (m_type,)
-                )
-                type_id = cur.fetchone()
+                if m_type not in type_cache:
+                    cur.execute(
+                        """INSERT INTO media_types (type_name) VALUES (%s)
+                           ON CONFLICT (type_name) DO UPDATE SET type_name = EXCLUDED.type_name
+                           RETURNING type_id;""",
+                        (m_type,)
+                    )
+                    type_cache[m_type] = cur.fetchone()[0]
+                type_id = type_cache[m_type]
 
-                # Parse release year safely
+                # Évszám biztonságos kinyerése
                 raw_year = row.get('release_year')
                 release_year = None
                 if raw_year:
@@ -60,12 +75,12 @@ def run_etl(csv_path):
                     except ValueError:
                         release_year = None
 
-                # Validate release date format (YYYY-MM-DD)
+                # Dátum formátum ellenőrzése (YYYY-MM-DD)
                 r_date = row.get('release_date')
                 if r_date and len(str(r_date)) != 10:
                     r_date = None
 
-                # Convert numeric fields safely
+                # Numerikus mezők konvertálása
                 try:
                     tmdb_id = int(float(row['id']))
                     popularity = float(row['popularity']) if row.get('popularity') else None
@@ -82,26 +97,18 @@ def run_etl(csv_path):
                     ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     ON CONFLICT (tmdb_id) DO NOTHING;""",
                     (
-                        tmdb_id,
-                        row.get('title'),
-                        type_id,
-                        row.get('search_category'),
-                        row.get('original_language'),
-                        row.get('genres'),
-                        row.get('origin_country'),
-                        r_date,
-                        release_year,
-                        row.get('is_recent'),
-                        popularity,
-                        vote_avg,
-                        vote_cnt,
-                        row.get('overview')
+                        tmdb_id, row.get('title'), type_id, row.get('search_category'),
+                        row.get('original_language'), row.get('genres'), row.get('origin_country'),
+                        r_date, release_year, parse_bool(row.get('is_recent')),
+                        popularity, vote_avg, vote_cnt, row.get('overview')
                     )
                 )
-                inserted_count += 1
+                inserted_count += cur.rowcount
+
         conn.commit()
-    print(f"Success! Loaded {inserted_count} movies and TV shows into PostgreSQL.")
+    print(f"Success! Loaded {inserted_count} new movies and TV shows into PostgreSQL.")
 
 
 if __name__ == "__main__":
     run_etl("data/streaming_content_trends.csv")
+

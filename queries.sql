@@ -1,11 +1,12 @@
--- 1. Compare movies vs. TV shows (count, average rating, average popularity)
+-- 1. Compare movies vs. TV shows (rated items only)
 SELECT
     t.type_name AS media_type,
-    COUNT(i.item_id) AS total_count,
-    ROUND(AVG(i.vote_average), 2) AS avg_rating,
-    ROUND(AVG(i.popularity), 2) AS avg_popularity
+    COUNT(*) AS total_count,
+    ROUND(AVG(i.vote_average)::numeric, 2) AS avg_rating,
+    ROUND(AVG(i.popularity)::numeric, 2) AS avg_popularity
 FROM media_items i
 JOIN media_types t ON i.type_id = t.type_id
+WHERE i.vote_count > 0
 GROUP BY t.type_name;
 
 -- 2. Top 10 highest-rated titles with at least 500 votes
@@ -26,9 +27,33 @@ LIMIT 10;
 SELECT
     original_language,
     COUNT(*) AS title_count,
-    ROUND(AVG(vote_average), 2) AS avg_rating
+    ROUND(AVG(vote_average)::numeric, 2) AS avg_rating
 FROM media_items
 WHERE original_language IS NOT NULL
+  AND vote_count > 0
 GROUP BY original_language
 HAVING COUNT(*) >= 5
 ORDER BY title_count DESC;
+
+-- 4. Top 5 most popular genres (splitting comma-separated genres)
+SELECT
+    TRIM(UNNEST(STRING_TO_ARRAY(genres, ','))) AS genre,
+    COUNT(*) AS title_count,
+    ROUND(AVG(vote_average)::numeric, 2) AS avg_rating
+FROM media_items
+WHERE genres IS NOT NULL
+  AND vote_count > 0
+GROUP BY genre
+ORDER BY title_count DESC
+LIMIT 5;
+
+-- 5. Release trends by decade/year (last 10 years)
+SELECT
+    release_year,
+    COUNT(*) AS total_releases,
+    ROUND(AVG(popularity)::numeric, 2) AS avg_popularity
+FROM media_items
+WHERE release_year >= EXTRACT(YEAR FROM CURRENT_DATE) - 10
+GROUP BY release_year
+ORDER BY release_year DESC;
+
